@@ -121,7 +121,7 @@ const MODS = {
 const STAGES = [
   { name:'HILL, ACT 1',          quote:'HELLO. DO YOU WANT TO PLAY WITH ME?', target:10, bg:'#0d0218', fog:'#320018', ground:'#4a2a0b', edge:'#1f8a1e', exeSpeed:2.3, spikeRate:0 },
   { name:'HIDE AND SEEK',        quote:'FOUND YOU...',                        target:22, bg:'#2e0404', fog:'#7a1600', ground:'#331100', edge:'#b53b00', exeSpeed:3.1, spikeRate:1 },
-  { name:'YOU CAN\'T RUN',       quote:'I AM GOD',                            target:35, bg:'#090005', fog:'#4a0000', ground:'#1b0006', edge:'#c4001a', exeSpeed:3.9, spikeRate:2 }
+  { name:'YOU CAN\'T RUN',       quote:'YOU CAN\'T ESCAPE!',                            target:35, bg:'#090005', fog:'#4a0000', ground:'#1b0006', edge:'#c4001a', exeSpeed:3.9, spikeRate:2 }
 ];
 
 function showPanel(id) {
@@ -440,7 +440,7 @@ function loop(now) {
   } else if (state === 'over') {
     ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.fillRect(0, 0, W, H);
     ctx.fillStyle = '#ff1a1a'; ctx.font = 'bold 46px monospace'; ctx.textAlign = 'center';
-    ctx.fillText('I AM GOD', W/2, H/2 - 14);
+    ctx.fillText('GAME OVER', W/2, H/2 - 14);
     ctx.fillStyle = '#fff'; ctx.font = '20px monospace';
     ctx.fillText('Tap to retry  |  BEST: ' + bestScore, W/2, H/2 + 32);
     ctx.textAlign = 'left';
