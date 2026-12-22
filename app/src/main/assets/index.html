@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>
   * { margin:0; padding:0; box-sizing:border-box; touch-action:none; user-select:none; }
-  html, body { width:100%; height:100%; overflow:hidden; background:#070008; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#050006; }
   canvas { display:block; width:100%; height:100%; }
 </style>
 </head>
@@ -18,10 +18,76 @@ let W = 1280, H = 720;
 function resize() { W = c.width = innerWidth; H = c.height = innerHeight; }
 addEventListener('resize', resize); resize();
 
+// -------- Web Audio Horror Engine (بدون ملفات خارجية، يشتغل أوفلاين) --------
+let audioCtx = null, muted = false, droneOsc = null, droneGain = null;
+function initAudio() {
+  if (audioCtx) { if (audioCtx.state === 'suspended') audioCtx.resume(); return; }
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  droneOsc = audioCtx.createOscillator();
+  const lfo = audioCtx.createOscillator();
+  const lfoGain = audioCtx.createGain();
+  droneGain = audioCtx.createGain();
+  droneOsc.type = 'sawtooth'; droneOsc.frequency.value = 46;
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = 'lowpass'; filter.frequency.value = 140;
+  lfo.frequency.value = 0.25; lfoGain.gain.value = 8;
+  lfo.connect(lfoGain); lfoGain.connect(droneOsc.frequency);
+  droneGain.gain.value = muted ? 0 : 0.09;
+  droneOsc.connect(filter); filter.connect(droneGain); droneGain.connect(audioCtx.destination);
+  droneOsc.start(); lfo.start();
+}
+function sfxRing() {
+  if (!audioCtx || muted) return;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'triangle'; o.frequency.setValueAtTime(980, audioCtx.currentTime);
+  o.frequency.exponentialRampToValueAtTime(1480, audioCtx.currentTime + 0.09);
+  g.gain.setValueAtTime(0.14, audioCtx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.14);
+  o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + 0.15);
+}
+function sfxJump() {
+  if (!audioCtx || muted) return;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(220, audioCtx.currentTime);
+  o.frequency.exponentialRampToValueAtTime(520, audioCtx.currentTime + 0.12);
+  g.gain.setValueAtTime(0.12, audioCtx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.13);
+  o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + 0.14);
+}
+function sfxGlitch() {
+  if (!audioCtx || muted) return;
+  const buf = audioCtx.createBuffer(1, audioCtx.sampleRate * 0.08, audioCtx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * 0.35;
+  const src = audioCtx.createBufferSource(); src.buffer = buf;
+  const g = audioCtx.createGain(); g.gain.value = 0.09;
+  src.connect(g); g.connect(audioCtx.destination); src.start();
+}
+function sfxScare() {
+  if (!audioCtx || muted) return;
+  const now = audioCtx.currentTime;
+  [120, 185, 620, 910].forEach(f => {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(f, now);
+    o.frequency.exponentialRampToValueAtTime(f * 0.42, now + 0.65);
+    g.gain.setValueAtTime(0.12, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+    o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(now + 0.72);
+  });
+  sfxGlitch();
+}
+
+// -------- تعريف المراحل الـ 3 --------
+const STAGES = [
+  { name:'ACT 1: HILL',          target:10, bg:'#110214', fog:'#2d0016', ground:'#1e0b1a', edge:'#7e001f', moon:'#a8001d', exeSpeed:2.2, spikeRate:0 },
+  { name:'ACT 2: HIDE & SEEK',   target:22, bg:'#16000a', fog:'#3d000f', ground:'#14050c', edge:'#a80012', moon:'#ff2a2a', exeSpeed:3.1, spikeRate:1 },
+  { name:'ACT 3: YOU CAN\'T RUN',target:35, bg:'#090005', fog:'#4a0000', ground:'#120004', edge:'#ff0020', moon:'#ff0000', exeSpeed:3.9, spikeRate:2 }
+];
+
+// -------- التحكم باللمس (Multi-touch Joystick + A/B + Mute) --------
 const keys = { left:false, right:false, jump:false, dash:false };
 const joy = { id:null, cx:130, cy:H-120, r:68, kx:130, ky:H-120 };
-const btnA = { id:null, r:48 };
-const btnB = { id:null, r:40 };
+const btnA = { r:48, x:0, y:0 }, btnB = { r:40, x:0, y:0 }, muteBtn = { x:0, y:34, r:26 };
 
 function updateLayout() {
   joy.cx = Math.max(95, W * 0.12);
@@ -29,14 +95,25 @@ function updateLayout() {
   if (joy.id === null) { joy.kx = joy.cx; joy.ky = joy.cy; }
   btnA.x = W - Math.max(95, W * 0.11); btnA.y = H - Math.max(95, H * 0.23);
   btnB.x = btnA.x - 110; btnB.y = btnA.y + 18;
+  muteBtn.x = W - 46;
 }
 
 function handleTouches(e) {
   e.preventDefault();
+  initAudio();
   updateLayout();
   let jl=false, jr=false, ja=false, jb=false;
   for (const t of e.touches) {
     const x = t.clientX, y = t.clientY;
+    if (e.type === 'touchstart' && Math.hypot(x - muteBtn.x, y - muteBtn.y) <= muteBtn.r * 1.4) {
+      muted = !muted;
+      if (droneGain) droneGain.gain.value = muted ? 0 : 0.09;
+      continue;
+    }
+    if (state === 'over' || state === 'win') {
+      if (e.type === 'touchstart') resetGame();
+      return;
+    }
     if (x < W * 0.5) {
       const dx = x - joy.cx, dy = y - joy.cy;
       const dist = Math.hypot(dx, dy);
@@ -50,7 +127,6 @@ function handleTouches(e) {
     } else {
       if (Math.hypot(x - btnA.x, y - btnA.y) <= btnA.r * 1.45) ja = true;
       if (Math.hypot(x - btnB.x, y - btnB.y) <= btnB.r * 1.45) jb = true;
-      if (state === 'over') resetGame();
     }
   }
   if (!jl && !jr) { joy.id = null; joy.kx = joy.cx; joy.ky = joy.cy; }
@@ -61,120 +137,261 @@ c.addEventListener('touchmove', handleTouches, {passive:false});
 c.addEventListener('touchend', handleTouches, {passive:false});
 c.addEventListener('touchcancel', handleTouches, {passive:false});
 
-let state = 'play', score = 0, glitch = 0, groundY = 0;
-let p = { x:260, y:0, vx:0, vy:0, grounded:true, face:1 };
-let exe = { x:-180, y:0, speed:2.1 };
-let rings = [];
+// -------- متغيرات اللعبة --------
+let state = 'play', score = 0, stageIdx = 0, glitch = 0, bannerTimer = 140;
+let groundY = H * 0.72, scrollX = 0, scareTimer = 0;
+let p = {}, exe = {}, rings = [], spikes = [], trees = [];
 
-function resetGame() {
-  state = 'play'; score = 0; glitch = 0;
-  p = { x: W * 0.35, y: groundY - 40, vx:0, vy:0, grounded:true, face:1 };
-  exe = { x: -160, y: groundY - 52, speed:2.2 };
-  rings = [];
-  for (let i=0;i<5;i++) rings.push({ x: W * 0.55 + i*190, y: groundY - 55 - (i%2)*85 });
+function initTrees() {
+  trees = [];
+  for (let i = 0; i < 8; i++) trees.push({ x: i * 210 + Math.random()*70, h: 120 + Math.random()*130 });
 }
-groundY = H * 0.72; resetGame();
+function resetGame() {
+  state = 'play'; score = 0; stageIdx = 0; glitch = 0; bannerTimer = 140; scareTimer = 0;
+  groundY = H * 0.72;
+  p = { x: W * 0.36, y: groundY - 38, vx:0, vy:0, grounded:true, face:1 };
+  exe = { x: -160, y: groundY - 52 };
+  rings = []; spikes = [];
+  for (let i = 0; i < 5; i++) rings.push({ x: W * 0.55 + i * 195, y: groundY - 55 - (i%2)*85 });
+  initTrees();
+}
+resetGame();
+
+// -------- رسم الشخصيات بأسلوب بكسل رعب --------
+function drawSurvivor(x, y, face, t) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(face, 1);
+  const bob = p.grounded ? Math.sin(t * 0.015) * (Math.abs(p.vx) > 1 ? 3 : 1) : 0;
+  // ذيل
+  ctx.fillStyle = '#d97a1f';
+  ctx.beginPath(); ctx.ellipse(-20, 6 + bob, 14, 7, -0.3 + Math.sin(t*0.02)*0.2, 0, Math.PI*2); ctx.fill();
+  // جسم
+  ctx.fillStyle = '#e88b2a';
+  ctx.beginPath(); ctx.arc(0, bob, 18, 0, Math.PI*2); ctx.fill();
+  // أذنين
+  ctx.beginPath(); ctx.moveTo(-10,-12+bob); ctx.lineTo(-4,-28+bob); ctx.lineTo(4,-14+bob); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(2,-13+bob); ctx.lineTo(10,-27+bob); ctx.lineTo(14,-11+bob); ctx.fill();
+  // وجه وعيون
+  ctx.fillStyle = '#fff'; ctx.fillRect(3, -8+bob, 7, 10);
+  ctx.fillStyle = '#111'; ctx.fillRect(6, -5+bob, 3, 5);
+  ctx.restore();
+}
+
+function drawEXE(x, y, t) {
+  ctx.save(); ctx.translate(x, y);
+  // هالة حمراء
+  ctx.fillStyle = 'rgba(255,0,20,0.16)';
+  ctx.beginPath(); ctx.arc(0, 0, 40 + Math.sin(t*0.015)*5, 0, Math.PI*2); ctx.fill();
+  // أشواك خلفية
+  ctx.fillStyle = '#0e1b52';
+  ctx.beginPath(); ctx.moveTo(-10,-20); ctx.lineTo(-44,-14); ctx.lineTo(-16,-2); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-10,-6); ctx.lineTo(-42,6); ctx.lineTo(-12,12); ctx.fill();
+  // رأس وجسم
+  ctx.fillStyle = '#172a73';
+  ctx.beginPath(); ctx.arc(0, 0, 26, 0, Math.PI*2); ctx.fill();
+  // تجاويف سوداء + عيون حمراء
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.ellipse(-7, -3, 8, 9, 0, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(9, -3, 8, 9, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#ff1a1a';
+  ctx.beginPath(); ctx.arc(-6, -3, 3.2, 0, Math.PI*2); ctx.arc(10, -3, 3.2, 0, Math.PI*2); ctx.fill();
+  // ابتسامة مخيفة
+  ctx.strokeStyle = '#d1d1d1'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(2, 6, 13, 0.2, Math.PI - 0.2); ctx.stroke();
+  ctx.restore();
+}
+
+function drawJumpscare() {
+  ctx.fillStyle = (Math.floor(scareTimer / 3) % 2 === 0) ? '#380006' : '#000';
+  ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.translate(W/2 + (Math.random()-0.5)*18, H/2 + (Math.random()-0.5)*18);
+  const s = Math.min(W, H) * 0.42;
+  ctx.fillStyle = '#0e1640'; ctx.beginPath(); ctx.arc(0, 0, s, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.ellipse(-s*0.32, -s*0.12, s*0.24, s*0.3, 0, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(s*0.32, -s*0.12, s*0.24, s*0.3, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#ff0000';
+  ctx.beginPath(); ctx.arc(-s*0.3, -s*0.12, s*0.09, 0, Math.PI*2); ctx.arc(s*0.3, -s*0.12, s*0.09, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = '#ff2222'; ctx.lineWidth = 10;
+  ctx.beginPath(); ctx.arc(0, s*0.2, s*0.45, 0.15, Math.PI - 0.15); ctx.stroke();
+  ctx.restore();
+}
 
 let last = performance.now();
 function loop(now) {
   const dt = Math.min((now - last) / 16.67, 2); last = now;
   groundY = H * 0.72; updateLayout();
+  const st = STAGES[stageIdx];
 
   if (state === 'play') {
-    const accel = keys.dash ? 0.95 : 0.6;
-    const maxV = keys.dash ? 9.5 : 6.2;
+    const accel = keys.dash ? 0.98 : 0.62;
+    const maxV = keys.dash ? 9.6 : 6.4;
     if (keys.left) { p.vx -= accel * dt; p.face = -1; }
     else if (keys.right) { p.vx += accel * dt; p.face = 1; }
     else p.vx *= 0.85;
     p.vx = Math.max(-maxV, Math.min(maxV, p.vx));
 
-    if (keys.jump && p.grounded) { p.vy = -14.5; p.grounded = false; }
+    if (keys.jump && p.grounded) { p.vy = -14.8; p.grounded = false; sfxJump(); }
     p.vy += 0.72 * dt;
     p.x += p.vx * dt; p.y += p.vy * dt;
     p.x = Math.max(30, Math.min(W - 30, p.x));
-    if (p.y >= groundY - 40) { p.y = groundY - 40; p.vy = 0; p.grounded = true; }
+    if (p.y >= groundY - 22) { p.y = groundY - 22; p.vy = 0; p.grounded = true; }
 
-    exe.speed = 2.2 + Math.min(score * 0.08, 3.8);
-    if (exe.x < p.x) exe.x += exe.speed * dt;
-    else exe.x -= exe.speed * dt;
-    exe.y = groundY - 52 + Math.sin(now * 0.008) * 14;
+    const worldSpd = (2.2 + stageIdx * 0.95 + (keys.dash ? 1.1 : 0)) * dt;
+    scrollX += worldSpd;
 
-    if (Math.hypot(p.x - exe.x, p.y - exe.y) < 42) { state = 'over'; glitch = 30; }
-    if (Math.random() < 0.015) glitch = 6;
+    // حركة الأشجار في الخلفية
+    for (const tr of trees) {
+      tr.x -= worldSpd * 0.55;
+      if (tr.x < -80) tr.x = W + 60 + Math.random()*120;
+    }
 
+    // مطاردة EXE
+    const chase = st.exeSpeed + Math.min(score * 0.03, 1.4);
+    if (exe.x < p.x) exe.x += chase * dt;
+    else exe.x -= chase * dt;
+    exe.y = groundY - 46 + Math.sin(now * 0.009) * 18;
+    if (Math.hypot(p.x - exe.x, p.y - exe.y) < 38) {
+      state = 'over'; scareTimer = 38; glitch = 40; sfxScare();
+    }
+
+    // حلقات
     for (const r of rings) {
-      r.x -= 2.4 * dt;
-      if (r.x < -30) { r.x = W + 80 + Math.random()*180; r.y = groundY - 50 - Math.random()*110; }
-      if (Math.hypot(p.x - r.x, p.y - r.y) < 38) {
-        score++; r.x = W + 120 + Math.random()*220; r.y = groundY - 50 - Math.random()*110;
+      r.x -= worldSpd * 1.15;
+      if (r.x < -30) { r.x = W + 90 + Math.random()*190; r.y = groundY - 50 - Math.random()*120; }
+      if (Math.hypot(p.x - r.x, p.y - r.y) < 36) {
+        score++; sfxRing();
+        r.x = W + 110 + Math.random()*220; r.y = groundY - 50 - Math.random()*120;
+        if (stageIdx < STAGES.length - 1 && score >= STAGES[stageIdx].target) {
+          stageIdx++; bannerTimer = 140; glitch = 22; sfxGlitch();
+          if (droneOsc) droneOsc.frequency.value = 46 + stageIdx * 10;
+        } else if (stageIdx === STAGES.length - 1 && score >= STAGES[stageIdx].target) {
+          state = 'win';
+        }
       }
     }
+
+    // أشواك أرضية في المرحلتين 2 و3
+    if (st.spikeRate > 0 && Math.random() < 0.008 * st.spikeRate) {
+      if (spikes.length === 0 || spikes[spikes.length-1].x < W - 260) {
+        spikes.push({ x: W + 40, w: 34, h: 36 });
+      }
+    }
+    for (let i = spikes.length - 1; i >= 0; i--) {
+      spikes[i].x -= worldSpd * 1.15;
+      if (p.x + 14 > spikes[i].x && p.x - 14 < spikes[i].x + spikes[i].w && p.y + 18 > groundY - spikes[i].h) {
+        state = 'over'; scareTimer = 38; glitch = 40; sfxScare();
+      }
+      if (spikes[i].x < -60) spikes.splice(i, 1);
+    }
+
+    if (Math.random() < (0.008 + stageIdx * 0.01)) { glitch = 5; sfxGlitch(); }
+    if (bannerTimer > 0) bannerTimer--;
   }
 
-  // Background
-  ctx.fillStyle = glitch > 0 ? '#2b0008' : '#0b0010';
-  ctx.fillRect(0, 0, W, H);
+  // -------- الرسم --------
+  if (state === 'over' && scareTimer > 0) {
+    scareTimer--;
+    drawJumpscare();
+    requestAnimationFrame(loop);
+    return;
+  }
+
+  const grad = ctx.createLinearGradient(0, 0, 0, groundY);
+  grad.addColorStop(0, glitch > 0 ? '#3b000b' : st.bg);
+  grad.addColorStop(1, st.fog);
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
   if (glitch > 0) glitch--;
 
-  // Red moon
-  ctx.fillStyle = '#a00018';
-  ctx.beginPath(); ctx.arc(W*0.72, H*0.24, 58, 0, Math.PI*2); ctx.fill();
+  // قمر دموي
+  ctx.fillStyle = st.moon;
+  ctx.beginPath(); ctx.arc(W * 0.74, H * 0.23, 56 + stageIdx*6, 0, Math.PI*2); ctx.fill();
 
-  // Ground
-  ctx.fillStyle = '#1f0c1c';
-  ctx.fillRect(0, groundY, W, H - groundY);
-  ctx.fillStyle = '#6b001b';
-  ctx.fillRect(0, groundY, W, 6);
+  // أشجار ميتة في الخلفية
+  ctx.fillStyle = '#090006';
+  for (const tr of trees) {
+    ctx.fillRect(tr.x, groundY - tr.h, 22, tr.h);
+    ctx.beginPath(); ctx.moveTo(tr.x + 11, groundY - tr.h + 25); ctx.lineTo(tr.x - 26, groundY - tr.h - 20); ctx.lineTo(tr.x + 11, groundY - tr.h + 12); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(tr.x + 11, groundY - tr.h + 45); ctx.lineTo(tr.x + 48, groundY - tr.h - 5); ctx.lineTo(tr.x + 11, groundY - tr.h + 30); ctx.fill();
+  }
 
-  // Rings
+  // أرضية
+  ctx.fillStyle = st.ground; ctx.fillRect(0, groundY, W, H - groundY);
+  ctx.fillStyle = st.edge; ctx.fillRect(0, groundY, W, 6);
+
+  // أشواك
+  ctx.fillStyle = '#b9bcc2';
+  for (const sp of spikes) {
+    ctx.beginPath();
+    ctx.moveTo(sp.x, groundY);
+    ctx.lineTo(sp.x + sp.w * 0.5, groundY - sp.h);
+    ctx.lineTo(sp.x + sp.w, groundY);
+    ctx.fill();
+  }
+
+  // حلقات
   for (const r of rings) {
     ctx.strokeStyle = '#ffd54a'; ctx.lineWidth = 5;
     ctx.beginPath(); ctx.arc(r.x, r.y, 14, 0, Math.PI*2); ctx.stroke();
   }
 
-  // Player
-  ctx.fillStyle = '#e58a2d';
-  ctx.beginPath(); ctx.arc(p.x, p.y, 20, 0, Math.PI*2); ctx.fill();
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(p.x + p.face*6, p.y - 8, 6, 8);
+  // الشخصيات
+  drawSurvivor(p.x, p.y, p.face, now);
+  drawEXE(exe.x, exe.y, now);
 
-  // EXE chaser
-  ctx.fillStyle = '#182b6e';
-  ctx.beginPath(); ctx.arc(exe.x, exe.y, 26, 0, Math.PI*2); ctx.fill();
-  ctx.fillStyle = '#000';
-  ctx.fillRect(exe.x - 14, exe.y - 10, 28, 12);
-  ctx.fillStyle = '#ff1a1a';
-  ctx.beginPath(); ctx.arc(exe.x - 7, exe.y - 4, 4, 0, Math.PI*2);
-  ctx.arc(exe.x + 7, exe.y - 4, 4, 0, Math.PI*2); ctx.fill();
+  // تأثير خطوط CRT خفيف
+  ctx.fillStyle = 'rgba(0,0,0,0.16)';
+  for (let y = 0; y < H; y += 6) ctx.fillRect(0, y, W, 2);
 
   // HUD
-  ctx.fillStyle = '#fff'; ctx.font = 'bold 24px monospace';
-  ctx.fillText('RINGS: ' + score, 28, 40);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 22px monospace';
+  ctx.fillText('RINGS: ' + score + ' / ' + STAGES[STAGES.length-1].target, 24, 38);
+  ctx.fillStyle = '#ff6b6b'; ctx.font = 'bold 18px monospace';
+  ctx.fillText(st.name, 24, 66);
 
-  // Virtual Joystick
-  ctx.globalAlpha = 0.28; ctx.fillStyle = '#fff';
+  // زر كتم الصوت
+  ctx.globalAlpha = 0.45; ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(muteBtn.x, muteBtn.y, muteBtn.r, 0, Math.PI*2); ctx.fill();
+  ctx.globalAlpha = 0.95; ctx.fillStyle = '#000'; ctx.font = 'bold 13px monospace';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(muted ? 'OFF' : 'SFX', muteBtn.x, muteBtn.y);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.globalAlpha = 1;
+
+  // عنوان المرحلة عند الانتقال
+  if (bannerTimer > 0 && state === 'play') {
+    ctx.globalAlpha = Math.min(1, bannerTimer / 30);
+    ctx.fillStyle = '#ff2222'; ctx.font = 'bold 38px monospace'; ctx.textAlign = 'center';
+    ctx.fillText(st.name, W/2, H * 0.34);
+    ctx.textAlign = 'left'; ctx.globalAlpha = 1;
+  }
+
+  // Joystick + A/B
+  ctx.globalAlpha = 0.25; ctx.fillStyle = '#fff';
   ctx.beginPath(); ctx.arc(joy.cx, joy.cy, joy.r, 0, Math.PI*2); ctx.fill();
   ctx.globalAlpha = 0.62;
   ctx.beginPath(); ctx.arc(joy.kx, joy.ky, 30, 0, Math.PI*2); ctx.fill();
 
-  // Buttons A / B
-  ctx.globalAlpha = keys.jump ? 0.78 : 0.35;
+  ctx.globalAlpha = keys.jump ? 0.78 : 0.34;
   ctx.beginPath(); ctx.arc(btnA.x, btnA.y, btnA.r, 0, Math.PI*2); ctx.fill();
-  ctx.globalAlpha = keys.dash ? 0.78 : 0.35;
+  ctx.globalAlpha = keys.dash ? 0.78 : 0.34;
   ctx.beginPath(); ctx.arc(btnB.x, btnB.y, btnB.r, 0, Math.PI*2); ctx.fill();
-  ctx.globalAlpha = 0.9; ctx.fillStyle = '#000'; ctx.font = 'bold 22px monospace';
+  ctx.globalAlpha = 0.95; ctx.fillStyle = '#000'; ctx.font = 'bold 21px monospace';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText('A', btnA.x, btnA.y);
-  ctx.fillText('B', btnB.x, btnB.y);
-  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-  ctx.globalAlpha = 1;
+  ctx.fillText('A', btnA.x, btnA.y); ctx.fillText('B', btnB.x, btnB.y);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.globalAlpha = 1;
 
   if (state === 'over') {
-    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(0,0,W,H);
-    ctx.fillStyle = '#ff1e1e'; ctx.font = 'bold 46px monospace'; ctx.textAlign = 'center';
-    ctx.fillText('YOU CAN\'T RUN', W/2, H/2 - 15);
-    ctx.fillStyle = '#fff'; ctx.font = '22px monospace';
-    ctx.fillText('Tap right side to restart', W/2, H/2 + 32);
+    ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ff1a1a'; ctx.font = 'bold 46px monospace'; ctx.textAlign = 'center';
+    ctx.fillText('YOU CAN\'T RUN', W/2, H/2 - 14);
+    ctx.fillStyle = '#fff'; ctx.font = '21px monospace';
+    ctx.fillText('Tap anywhere to retry', W/2, H/2 + 34);
+    ctx.textAlign = 'left';
+  } else if (state === 'win') {
+    ctx.fillStyle = 'rgba(0,0,0,0.78)'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ffd54a'; ctx.font = 'bold 42px monospace'; ctx.textAlign = 'center';
+    ctx.fillText('YOU SURVIVED!', W/2, H/2 - 14);
+    ctx.fillStyle = '#fff'; ctx.font = '21px monospace';
+    ctx.fillText('Tap anywhere to play again', W/2, H/2 + 34);
     ctx.textAlign = 'left';
   }
   requestAnimationFrame(loop);
