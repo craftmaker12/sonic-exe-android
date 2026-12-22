@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ar">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; touch-action:none; user-select:none; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#070008; }
+  canvas { display:block; width:100%; height:100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const c = document.getElementById('c');
+const ctx = c.getContext('2d');
+let W = 1280, H = 720;
+function resize() { W = c.width = innerWidth; H = c.height = innerHeight; }
+addEventListener('resize', resize); resize();
+
+const keys = { left:false, right:false, jump:false, dash:false };
+const joy = { id:null, cx:130, cy:H-120, r:68, kx:130, ky:H-120 };
+const btnA = { id:null, r:48 };
+const btnB = { id:null, r:40 };
+
+function updateLayout() {
+  joy.cx = Math.max(95, W * 0.12);
+  joy.cy = H - Math.max(95, H * 0.24);
+  if (joy.id === null) { joy.kx = joy.cx; joy.ky = joy.cy; }
+  btnA.x = W - Math.max(95, W * 0.11); btnA.y = H - Math.max(95, H * 0.23);
+  btnB.x = btnA.x - 110; btnB.y = btnA.y + 18;
+}
+
+function handleTouches(e) {
+  e.preventDefault();
+  updateLayout();
+  let jl=false, jr=false, ja=false, jb=false;
+  for (const t of e.touches) {
+    const x = t.clientX, y = t.clientY;
+    if (x < W * 0.5) {
+      const dx = x - joy.cx, dy = y - joy.cy;
+      const dist = Math.hypot(dx, dy);
+      const cl = Math.min(dist, joy.r);
+      const ang = Math.atan2(dy, dx);
+      joy.id = t.identifier;
+      joy.kx = joy.cx + Math.cos(ang) * cl;
+      joy.ky = joy.cy + Math.sin(ang) * cl;
+      if (dx < -18) jl = true;
+      if (dx > 18) jr = true;
+    } else {
+      if (Math.hypot(x - btnA.x, y - btnA.y) <= btnA.r * 1.45) ja = true;
+      if (Math.hypot(x - btnB.x, y - btnB.y) <= btnB.r * 1.45) jb = true;
+      if (state === 'over') resetGame();
+    }
+  }
+  if (!jl && !jr) { joy.id = null; joy.kx = joy.cx; joy.ky = joy.cy; }
+  keys.left = jl; keys.right = jr; keys.jump = ja; keys.dash = jb;
+}
+c.addEventListener('touchstart', handleTouches, {passive:false});
+c.addEventListener('touchmove', handleTouches, {passive:false});
+c.addEventListener('touchend', handleTouches, {passive:false});
+c.addEventListener('touchcancel', handleTouches, {passive:false});
+
+let state = 'play', score = 0, glitch = 0, groundY = 0;
+let p = { x:260, y:0, vx:0, vy:0, grounded:true, face:1 };
+let exe = { x:-180, y:0, speed:2.1 };
+let rings = [];
+
+function resetGame() {
+  state = 'play'; score = 0; glitch = 0;
+  p = { x: W * 0.35, y: groundY - 40, vx:0, vy:0, grounded:true, face:1 };
+  exe = { x: -160, y: groundY - 52, speed:2.2 };
+  rings = [];
+  for (let i=0;i<5;i++) rings.push({ x: W * 0.55 + i*190, y: groundY - 55 - (i%2)*85 });
+}
+groundY = H * 0.72; resetGame();
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 16.67, 2); last = now;
+  groundY = H * 0.72; updateLayout();
+
+  if (state === 'play') {
+    const accel = keys.dash ? 0.95 : 0.6;
+    const maxV = keys.dash ? 9.5 : 6.2;
+    if (keys.left) { p.vx -= accel * dt; p.face = -1; }
+    else if (keys.right) { p.vx += accel * dt; p.face = 1; }
+    else p.vx *= 0.85;
+    p.vx = Math.max(-maxV, Math.min(maxV, p.vx));
+
+    if (keys.jump && p.grounded) { p.vy = -14.5; p.grounded = false; }
+    p.vy += 0.72 * dt;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.x = Math.max(30, Math.min(W - 30, p.x));
+    if (p.y >= groundY - 40) { p.y = groundY - 40; p.vy = 0; p.grounded = true; }
+
+    exe.speed = 2.2 + Math.min(score * 0.08, 3.8);
+    if (exe.x < p.x) exe.x += exe.speed * dt;
+    else exe.x -= exe.speed * dt;
+    exe.y = groundY - 52 + Math.sin(now * 0.008) * 14;
+
+    if (Math.hypot(p.x - exe.x, p.y - exe.y) < 42) { state = 'over'; glitch = 30; }
+    if (Math.random() < 0.015) glitch = 6;
+
+    for (const r of rings) {
+      r.x -= 2.4 * dt;
+      if (r.x < -30) { r.x = W + 80 + Math.random()*180; r.y = groundY - 50 - Math.random()*110; }
+      if (Math.hypot(p.x - r.x, p.y - r.y) < 38) {
+        score++; r.x = W + 120 + Math.random()*220; r.y = groundY - 50 - Math.random()*110;
+      }
+    }
+  }
+
+  // Background
+  ctx.fillStyle = glitch > 0 ? '#2b0008' : '#0b0010';
+  ctx.fillRect(0, 0, W, H);
+  if (glitch > 0) glitch--;
+
+  // Red moon
+  ctx.fillStyle = '#a00018';
+  ctx.beginPath(); ctx.arc(W*0.72, H*0.24, 58, 0, Math.PI*2); ctx.fill();
+
+  // Ground
+  ctx.fillStyle = '#1f0c1c';
+  ctx.fillRect(0, groundY, W, H - groundY);
+  ctx.fillStyle = '#6b001b';
+  ctx.fillRect(0, groundY, W, 6);
+
+  // Rings
+  for (const r of rings) {
+    ctx.strokeStyle = '#ffd54a'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(r.x, r.y, 14, 0, Math.PI*2); ctx.stroke();
+  }
+
+  // Player
+  ctx.fillStyle = '#e58a2d';
+  ctx.beginPath(); ctx.arc(p.x, p.y, 20, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(p.x + p.face*6, p.y - 8, 6, 8);
+
+  // EXE chaser
+  ctx.fillStyle = '#182b6e';
+  ctx.beginPath(); ctx.arc(exe.x, exe.y, 26, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#000';
+  ctx.fillRect(exe.x - 14, exe.y - 10, 28, 12);
+  ctx.fillStyle = '#ff1a1a';
+  ctx.beginPath(); ctx.arc(exe.x - 7, exe.y - 4, 4, 0, Math.PI*2);
+  ctx.arc(exe.x + 7, exe.y - 4, 4, 0, Math.PI*2); ctx.fill();
+
+  // HUD
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 24px monospace';
+  ctx.fillText('RINGS: ' + score, 28, 40);
+
+  // Virtual Joystick
+  ctx.globalAlpha = 0.28; ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(joy.cx, joy.cy, joy.r, 0, Math.PI*2); ctx.fill();
+  ctx.globalAlpha = 0.62;
+  ctx.beginPath(); ctx.arc(joy.kx, joy.ky, 30, 0, Math.PI*2); ctx.fill();
+
+  // Buttons A / B
+  ctx.globalAlpha = keys.jump ? 0.78 : 0.35;
+  ctx.beginPath(); ctx.arc(btnA.x, btnA.y, btnA.r, 0, Math.PI*2); ctx.fill();
+  ctx.globalAlpha = keys.dash ? 0.78 : 0.35;
+  ctx.beginPath(); ctx.arc(btnB.x, btnB.y, btnB.r, 0, Math.PI*2); ctx.fill();
+  ctx.globalAlpha = 0.9; ctx.fillStyle = '#000'; ctx.font = 'bold 22px monospace';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('A', btnA.x, btnA.y);
+  ctx.fillText('B', btnB.x, btnB.y);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  ctx.globalAlpha = 1;
+
+  if (state === 'over') {
+    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = '#ff1e1e'; ctx.font = 'bold 46px monospace'; ctx.textAlign = 'center';
+    ctx.fillText('YOU CAN\'T RUN', W/2, H/2 - 15);
+    ctx.fillStyle = '#fff'; ctx.font = '22px monospace';
+    ctx.fillText('Tap right side to restart', W/2, H/2 + 32);
+    ctx.textAlign = 'left';
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
